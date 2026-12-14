@@ -1,11 +1,25 @@
 (function () {
+  // Article paths come in two shapes:
+  //   /articles/<slug>.html                 comparison and explainer articles
+  //   /articles/<slug>/<product>.html       per-product detail pages (77 of them)
+  // The detail pages used to miss this pattern entirely, so every click on them
+  // reported `article` as the raw pathname (and internal_cta_click never fired
+  // for the comparison -> detail hop at all). They now report
+  // "<slug>/<product>", which keeps the parent slug readable as a prefix in GA4
+  // while staying a distinct article ID.
+  // The /en/ prefix has to survive into the event, or a JA page and its EN
+  // translation report the same slug and their clicks merge in GA4. Japanese
+  // pages keep returning the bare slug, so the existing series stays comparable.
+  var ARTICLE_PATH = /^\/(en\/)?articles\/([a-z0-9-]+)(?:\/([a-z0-9-]+))?\.html$/i;
+
+  function articleSlugFromPath(pathname) {
+    var m = pathname.match(ARTICLE_PATH);
+    if (!m) return null;
+    return (m[1] ? "en/" : "") + m[2] + (m[3] ? "/" + m[3] : "");
+  }
+
   function getArticleSlug() {
-    // The /en/ prefix has to survive into the event, or a JA page and its EN
-    // translation report the same slug and their clicks merge in GA4. Japanese
-    // pages keep returning the bare slug, so the existing series stays comparable.
-    var match = window.location.pathname.match(/^\/(en\/)?articles\/([a-z0-9-]+)\.html$/i);
-    if (!match) return window.location.pathname;
-    return (match[1] ? "en/" : "") + match[2];
+    return articleSlugFromPath(window.location.pathname) || window.location.pathname;
   }
 
   // A8.net links (FLEXISPOT, SwitchBot, Somresta, Frecious, Onamae Server "公式サイトで見る").
@@ -32,11 +46,24 @@
     return "amazon";
   }
 
+  // Where on the page the button sat. Checked most specific first, because the
+  // containers nest (a card inside a table cell must report the card).
+  //   quick-pick   top-of-page pick box          (.quick-pick / .rk-pick)
+  //   product-card the per-product card          (.product-card / .rk-card)
+  //   table        inside the comparison table    (a <td> — the buttons sit in
+  //                the cells, so there is no separate "below the table" slot)
+  //   final-cta    the closing block             (.final-cta)
+  //   detail-hero  the buy block at the top of a per-product detail page
+  //                (.rk-cta-block). It lives in the 77 detail pages' own HTML,
+  //                and also appears at runtime on a comparison page once
+  //                ranking.js fetches a detail page into its modal overlay
+  //                (assets/ranking.js: .rk-detail -> div.article-body.rk-wrap).
   function getCtaPosition(link) {
     if (link.closest(".quick-answer")) return "quick-answer";
     if (link.closest(".product-card") || link.closest(".rk-card")) return "product-card";
     if (link.closest(".quick-pick") || link.closest(".rk-pick")) return "quick-pick";
     if (link.closest(".final-cta")) return "final-cta";
+    if (link.closest(".rk-cta-block")) return "detail-hero";
     if (link.closest("td")) return "table";
     return "other";
   }
@@ -59,6 +86,19 @@
       }
       var rowLink = row.querySelector('td a[href^="#product-"]');
       if (rowLink) return rowLink.textContent.trim();
+    }
+    // Per-product detail page: there is no card or table row, just the hero
+    // block, whose image alt is the exact product name ("Lepro PR310005-DWW").
+    // Look for the hero inside the same .rk-wrap as the clicked button, not in
+    // the whole document: on a comparison page ranking.js injects a detail page
+    // into an overlay wrapped in div.article-body.rk-wrap, so an unscoped lookup
+    // would break the moment a listing page gained a .rk-hero of its own.
+    var detailBlock = link.closest(".rk-cta-block");
+    if (detailBlock) {
+      var heroScope = detailBlock.closest(".rk-wrap") || document;
+      var hero = heroScope.querySelector(".rk-hero img[alt]");
+      var heroName = hero ? (hero.getAttribute("alt") || "").trim() : "";
+      if (heroName) return heroName;
     }
     var quickAnswerCard = link.closest(".feature-card");
     if (quickAnswerCard) {
@@ -134,13 +174,8 @@
   // -> comparison, comparison -> related). Deliberately a separate event from
   // affiliate_click so the affiliate count stays purely merchant clicks.
   // Only fixed values are sent: article slugs and a position label, never text.
-  var ARTICLE_PATH = /^\/(en\/)?articles\/([a-z0-9-]+)\.html$/i;
-
-  function articleSlugFromPath(pathname) {
-    var m = pathname.match(ARTICLE_PATH);
-    return m ? (m[1] ? "en/" : "") + m[2] : null;
-  }
-
+  // Both slugs come from articleSlugFromPath above, so the comparison -> detail
+  // hop (the site's main internal path) is now counted in both directions.
   function getInternalPosition(link) {
     if (link.closest(".related-articles")) return "related";
     if (link.classList.contains("cta-link")) return "button";
